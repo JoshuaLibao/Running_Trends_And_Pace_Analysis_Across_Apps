@@ -80,7 +80,7 @@ def get_activities(access_token, after_timestamp, conn):
     all_best_efforts = []
     page = 1
     detail_requests = 0
-    max_detail_requests = 190
+    max_detail_requests = 5
     detail_request_cap_logged = False
 
     print("FILTER:", after_timestamp)
@@ -511,38 +511,36 @@ combined_datasets = pd.read_sql(f"""
     FROM clean_strava_data
     {nike_union}
 """, conn)
-# each iteration will have one primary activity
-combined_datasets = pd.DataFrame()
 
 # im skeptical about this line here, return later, my goal is to just add a empty column called uid
 combined_datasets["uid"] = pd.NA
+print(clean_nike_data.dtypes)
+print(combined_datasets.dtypes)
 
 def dedupe_logic(combined_datasets):
     columns = combined_datasets[["activity_id", "timestamp", "distance_miles", "total_time_min", "source"]]
     processed_primary_activities = set()
-    columns = set()
 
     for primary_activity in columns.itertuples(index=False):
         primary_activity_id = primary_activity.activity_id
 
         processed_comparison_activities = set()
-
         for comparison_activity in columns.itertuples(index=False):
             primary_source = primary_activity.source
             comparison_source = comparison_activity.source
             comparison_activity_id = comparison_activity.activity_id
 
             if primary_source == comparison_source:
-                processed_comparison_activities.append(comparison_activity_id)
+                processed_comparison_activities.add(comparison_activity_id)
                 break
 
             else:
-                primary_distance = primary_activity.distance_miles"]
-                comparison_distance = columns.loc[comparison_index,"distance_miles"]
-                primary_elapsed_time = columns.loc[primary_index, "total_time_min"]
-                comparison_elapsed_time = columns.loc[comparison_index, "total_time_min"]
-                primary_timestamp = columns.loc[primary_index, "timestamp"]
-                comparison_timestamp = columns.loc[comparison_index, "timestamp"]
+                primary_distance = primary_activity.distance_miles
+                comparison_distance = comparison_activity.distance_miles
+                primary_elapsed_time = primary_activity.total_time_min
+                comparison_elapsed_time = comparison_activity.total_time_min
+                primary_timestamp = primary_activity.timestamp
+                comparison_timestamp = comparison_activity.timestamp
 
                 distance_threshold = abs(primary_distance - comparison_distance)
                 elapsed_time_threshold = abs(primary_elapsed_time - comparison_elapsed_time)
@@ -553,7 +551,7 @@ def dedupe_logic(combined_datasets):
                 if distance_threshold <= 0.1 and elapsed_time_threshold <= 2.0 and timestamp_threshold_seconds <= 60:
                     primary_uid = columns.loc[primary_index, "uid"]
                 else:
-                    processed_comparison_activities.append(comparison_activity_id)
+                    processed_comparison_activities.add(comparison_activity_id)
 
                 # primary activity HAS a uid
                 if pd.notna(primary_uid):     
@@ -565,12 +563,12 @@ def dedupe_logic(combined_datasets):
                             primary_activity_check = abs(processed_comparison_activities - columns)
                             # there ARE MORE activities for the current primary activity to compare to
                             if comparison_activity_check > 0:
-                                processed_comparison_activities.append()
+                                processed_comparison_activities.add()
                             # there ARE NO MORE activities for the current primary activity to compare to
                             else:
                                 # there ARE NO MORE activities for the current primary activity to compare to AND there ARE MORE primary activities that need to be assigned a uid
                                 if primary_activity_check > 0:
-                                    processed_primary_activities.append(primary_activity_id)
+                                    processed_primary_activities.add(primary_activity_id)
                                 # there ARE NO MORE activities for the current primary activity to compare to AND there ARE NO MORE primary activities that need to be assigned a uid 
                                 else:
                                     print("ALL UNIQUE IDS HAVE BEEN ASSIGNED")
@@ -581,10 +579,10 @@ def dedupe_logic(combined_datasets):
                             comparison_activity_check = abs(processed_primary_activities - columns)
                             primary_activity_check = abs(processed_comparison_activities - columns)
                             if comparison_activity_check > 0:
-                                processed_comparison_activities.append()
+                                processed_comparison_activities.add()
                             else:
                                 if primary_activity_check > 0:
-                                    processed_primary_activities.append(primary_activity_id)
+                                    processed_primary_activities.add(primary_activity_id)
                                 else:
                                     print("ALL UNIQUE IDS HAVE BEEN ASSIGNED")
                         
@@ -595,11 +593,11 @@ def dedupe_logic(combined_datasets):
                         primary_activity_check = abs(processed_comparison_activities - columns)
                         if comparison_activity_check > 0:
                             comparison_index += 1
-                            processed_comparison_activities.append()
+                            processed_comparison_activities.add()
                         else:
                             if primary_activity_check > 0:
                                 primary_index += 1
-                                processed_primary_activities.append(primary_activity_id)
+                                processed_primary_activities.add(primary_activity_id)
                             else:
                                 print("ALL UNIQUE IDS HAVE BEEN ASSIGNED")
                 #primary activity DOES NOT have a uid                    
@@ -613,6 +611,7 @@ def dedupe_logic(combined_datasets):
                         comparison_uid = uid
                         uid += 1
 
+execute_dedupe_logic = dedupe_logic(combined_datasets)
 combined_datasets.to_sql('combined_datasets', conn, if_exists='replace', index=False)
 
 combined_datasets_final = pd.read_sql("""
