@@ -512,20 +512,18 @@ combined_datasets = pd.read_sql(f"""
     {nike_union}
 """, conn)
 
-# im skeptical about this line here, return later, my goal is to just add a empty column called uid
 combined_datasets["uid"] = pd.NA
-print(clean_nike_data.dtypes)
-print(combined_datasets.dtypes)
+print(type(clean_strava_data))
+print(type(nike_union))
 
 def dedupe_logic(combined_datasets):
-    columns = combined_datasets[["activity_id", "timestamp", "distance_miles", "total_time_min", "source"]]
     processed_primary_activities = set()
 
-    for primary_activity in columns.itertuples(index=False):
+    for primary_activity in combined_datasets.itertuples(index=False):
         primary_activity_id = primary_activity.activity_id
 
         processed_comparison_activities = set()
-        for comparison_activity in columns.itertuples(index=False):
+        for comparison_activity in combined_datasets.itertuples(index=False):
             primary_source = primary_activity.source
             comparison_source = comparison_activity.source
             comparison_activity_id = comparison_activity.activity_id
@@ -549,7 +547,7 @@ def dedupe_logic(combined_datasets):
 
                 uid = 0
                 if distance_threshold <= 0.1 and elapsed_time_threshold <= 2.0 and timestamp_threshold_seconds <= 60:
-                    primary_uid = columns.loc[primary_index, "uid"]
+                    primary_uid = combined_datasets.loc[primary_index, "uid"]
                 else:
                     processed_comparison_activities.add(comparison_activity_id)
 
@@ -559,8 +557,8 @@ def dedupe_logic(combined_datasets):
                     if pd.notna(comparison_uid):
                         # primary activity HAS a uid AND comparison ativity has a uid AND primary_uid == comparison_uid 
                         if primary_uid == comparison_uid:
-                            comparison_activity_check = abs(processed_primary_activities - columns)
-                            primary_activity_check = abs(processed_comparison_activities - columns)
+                            comparison_activity_check = abs(processed_primary_activities - combined_datasets)
+                            primary_activity_check = abs(processed_comparison_activities - combined_datasets)
                             # there ARE MORE activities for the current primary activity to compare to
                             if comparison_activity_check > 0:
                                 processed_comparison_activities.add()
@@ -576,8 +574,8 @@ def dedupe_logic(combined_datasets):
                         # primary activity uid DOES NOT equal the comparison activity uid
                         else:
                             print("RAISE ERROR: THESE ACTIVITIES SHOULD HAVE THE SAME UID!\n These activities match up in all threshold values but do not have the same uid ")
-                            comparison_activity_check = abs(processed_primary_activities - columns)
-                            primary_activity_check = abs(processed_comparison_activities - columns)
+                            comparison_activity_check = abs(processed_primary_activities - combined_datasets)
+                            primary_activity_check = abs(processed_comparison_activities - combined_datasets)
                             if comparison_activity_check > 0:
                                 processed_comparison_activities.add()
                             else:
@@ -589,8 +587,8 @@ def dedupe_logic(combined_datasets):
                     # primary activity HAS a uid AND the comparison activity DOES NOT have a uid
                     else:
                         primary_uid = comparison_uid
-                        comparison_activity_check = abs(processed_primary_activities - columns)
-                        primary_activity_check = abs(processed_comparison_activities - columns)
+                        comparison_activity_check = abs(processed_primary_activities - combined_datasets)
+                        primary_activity_check = abs(processed_comparison_activities - combined_datasets)
                         if comparison_activity_check > 0:
                             comparison_index += 1
                             processed_comparison_activities.add()
@@ -610,8 +608,10 @@ def dedupe_logic(combined_datasets):
                         primary_uid = uid
                         comparison_uid = uid
                         uid += 1
+    
+    return combined_datasets
 
-execute_dedupe_logic = dedupe_logic(combined_datasets)
+combined_datasets = dedupe_logic(combined_datasets)
 combined_datasets.to_sql('combined_datasets', conn, if_exists='replace', index=False)
 
 combined_datasets_final = pd.read_sql("""
