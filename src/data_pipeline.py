@@ -80,7 +80,7 @@ def get_activities(access_token, after_timestamp, conn):
     all_best_efforts = []
     page = 1
     detail_requests = 0
-    max_detail_requests = 5
+    max_detail_requests = 180
     detail_request_cap_logged = False
 
     print("FILTER:", after_timestamp)
@@ -512,9 +512,12 @@ combined_datasets = pd.read_sql(f"""
     {nike_union}
 """, conn)
 
-combined_datasets["uid"] = pd.NA
-print(type(clean_strava_data))
-print(type(nike_union))
+
+combined_datasets["timestamp"] = pd.to_datetime(combined_datasets["timestamp"])
+combined_datasets['timestamp'] = combined_datasets['timestamp'].dt.tz_localize(None)
+combined_datasets["uid"] = pd.Series(pd.NA, index=combined_datasets.index, dtype="Int64")
+print(combined_datasets.head(10))
+print(combined_datasets.dtypes)
 
 def dedupe_logic(combined_datasets):
     processed_primary_activities = set()
@@ -545,72 +548,80 @@ def dedupe_logic(combined_datasets):
                 timestamp_threshold = abs(primary_timestamp - comparison_timestamp)
                 timestamp_threshold_seconds = abs(timestamp_threshold.total_seconds())
 
+                uid_map = {}  # activity_id -> uid
                 uid = 0
                 if distance_threshold <= 0.1 and elapsed_time_threshold <= 2.0 and timestamp_threshold_seconds <= 60:
-                    primary_uid = combined_datasets.loc[primary_index, "uid"]
+                    primary_uid = primary_activity.uid
+                    comparison_uid = comparison_activity.uid
+                    # primary activity HAS a uid
+                    if pd.notna(primary_uid):     
+                        # primary activity HAS a uid AND comparison activity HAS a uid
+                        if pd.notna(comparison_uid):
+                            # primary activity HAS a uid AND comparison ativity has a uid AND primary_uid == comparison_uid 
+                            if primary_uid == comparison_uid:
+                                comparison_activity_check = abs(processed_primary_activities - combined_datasets)
+                                primary_activity_check = abs(processed_comparison_activities - combined_datasets)
+                                # there ARE MORE activities for the current primary activity to compare to
+                                if comparison_activity_check > 0:
+                                    processed_comparison_activities.add(comparison_activity_id)
+                                    continue
+                                # there ARE NO MORE activities for the current primary activity to compare to
+                                else:
+                                    # there ARE NO MORE activities for the current primary activity to compare to AND there ARE MORE primary activities that need to be assigned a uid
+                                    if primary_activity_check > 0:
+                                        processed_primary_activities.add(primary_activity_id)
+                                        continue
+                                    # there ARE NO MORE activities for the current primary activity to compare to AND there ARE NO MORE primary activities that need to be assigned a uid 
+                                    else:
+                                        print("ALL UNIQUE IDS HAVE BEEN ASSIGNED")
+                                        break
+
+                            # primary activity uid DOES NOT equal the comparison activity uid
+                            else:
+                                print("RAISE ERROR: THESE ACTIVITIES SHOULD HAVE THE SAME UID!\n These activities match up in all threshold values but do not have the same uid ")
+                                comparison_activity_check = abs(processed_primary_activities - combined_datasets)
+                                primary_activity_check = abs(processed_comparison_activities - combined_datasets)
+                                if comparison_activity_check > 0:
+                                    processed_comparison_activities.add(comparison_activity_id)
+                                    continue
+                                else:
+                                    if primary_activity_check > 0:
+                                        processed_primary_activities.add(primary_activity_id)
+                                        continue
+                                    else:
+                                        print("ALL UNIQUE IDS HAVE BEEN ASSIGNED")
+                                        break
+                            
+                        # primary activity HAS a uid AND the comparison activity DOES NOT have a uid
+                        else:
+                            primary_uid = comparison_uid
+                            comparison_activity_check = abs(processed_primary_activities - combined_datasets)
+                            primary_activity_check = abs(processed_comparison_activities - combined_datasets)
+                            if comparison_activity_check > 0:
+                                processed_comparison_activities.add(comparison_activity_id)
+                                continue
+                            else:
+                                if primary_activity_check > 0:
+                                    processed_primary_activities.add(primary_activity_id)
+                                    continue
+                                else:
+                                    print("ALL UNIQUE IDS HAVE BEEN ASSIGNED")
+                                    break
+                    #primary activity DOES NOT have a uid                    
+                    else:
+                        # primary activity DOES NOT have a uid AND comparison activity HAS a uid
+                        if pd.notna(comparison_uid):
+                            primary_uid = comparison_uid
+                        # primary activity DOES NOT have a uid AND comparison activity DOES NOT have a uid
+                        else:
+                            primary_uid = uid
+                            comparison_uid = uid
+                            uid += 1
                 else:
                     processed_comparison_activities.add(comparison_activity_id)
-
-                # primary activity HAS a uid
-                if pd.notna(primary_uid):     
-                    # primary activity HAS a uid AND comparison activity HAS a uid
-                    if pd.notna(comparison_uid):
-                        # primary activity HAS a uid AND comparison ativity has a uid AND primary_uid == comparison_uid 
-                        if primary_uid == comparison_uid:
-                            comparison_activity_check = abs(processed_primary_activities - combined_datasets)
-                            primary_activity_check = abs(processed_comparison_activities - combined_datasets)
-                            # there ARE MORE activities for the current primary activity to compare to
-                            if comparison_activity_check > 0:
-                                processed_comparison_activities.add()
-                            # there ARE NO MORE activities for the current primary activity to compare to
-                            else:
-                                # there ARE NO MORE activities for the current primary activity to compare to AND there ARE MORE primary activities that need to be assigned a uid
-                                if primary_activity_check > 0:
-                                    processed_primary_activities.add(primary_activity_id)
-                                # there ARE NO MORE activities for the current primary activity to compare to AND there ARE NO MORE primary activities that need to be assigned a uid 
-                                else:
-                                    print("ALL UNIQUE IDS HAVE BEEN ASSIGNED")
-
-                        # primary activity uid DOES NOT equal the comparison activity uid
-                        else:
-                            print("RAISE ERROR: THESE ACTIVITIES SHOULD HAVE THE SAME UID!\n These activities match up in all threshold values but do not have the same uid ")
-                            comparison_activity_check = abs(processed_primary_activities - combined_datasets)
-                            primary_activity_check = abs(processed_comparison_activities - combined_datasets)
-                            if comparison_activity_check > 0:
-                                processed_comparison_activities.add()
-                            else:
-                                if primary_activity_check > 0:
-                                    processed_primary_activities.add(primary_activity_id)
-                                else:
-                                    print("ALL UNIQUE IDS HAVE BEEN ASSIGNED")
-                        
-                    # primary activity HAS a uid AND the comparison activity DOES NOT have a uid
-                    else:
-                        primary_uid = comparison_uid
-                        comparison_activity_check = abs(processed_primary_activities - combined_datasets)
-                        primary_activity_check = abs(processed_comparison_activities - combined_datasets)
-                        if comparison_activity_check > 0:
-                            comparison_index += 1
-                            processed_comparison_activities.add()
-                        else:
-                            if primary_activity_check > 0:
-                                primary_index += 1
-                                processed_primary_activities.add(primary_activity_id)
-                            else:
-                                print("ALL UNIQUE IDS HAVE BEEN ASSIGNED")
-                #primary activity DOES NOT have a uid                    
-                else:
-                    # primary activity DOES NOT have a uid AND comparison activity HAS a uid
-                    if pd.notna(comparison_uid):
-                        primary_uid = comparison_uid
-                    # primary activity DOES NOT have a uid AND comparison activity DOES NOT have a uid
-                    else:
-                        primary_uid = uid
-                        comparison_uid = uid
-                        uid += 1
+                    continue
     
     return combined_datasets
-
 combined_datasets = dedupe_logic(combined_datasets)
 combined_datasets.to_sql('combined_datasets', conn, if_exists='replace', index=False)
 
