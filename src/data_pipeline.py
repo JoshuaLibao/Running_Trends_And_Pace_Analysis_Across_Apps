@@ -241,6 +241,9 @@ def get_activities(access_token, after_timestamp, conn):
             if activity_detail.get("best_efforts"):
                 best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
                 best_efforts_df["activity_id"] = activity_detail["id"]
+
+                ...
+                
                 all_best_efforts.append(best_efforts_df)
                 print("best efforts logged")
             else:
@@ -271,10 +274,16 @@ def get_activities(access_token, after_timestamp, conn):
                 if act_time > after_timestamp:
                     filtered_data.append(act)
 
+            ...
+
             activities.extend(filtered_data)
 
         else:
+
+            ...
+
             activities.extend(data)
+
 
         page += 1
 
@@ -591,6 +600,7 @@ def dedupe_logic(combined_datasets):
         if pd.isna(activity.uid):   
             uid_map[activity_id] = next_uid
             next_uid += 1
+
     combined_datasets["uid"] = combined_datasets["activity_id"].map(uid_map)
     print("CROSS-SOURCE DUPLICATE ACTIVITIES IDENTIFIED")
     return combined_datasets
