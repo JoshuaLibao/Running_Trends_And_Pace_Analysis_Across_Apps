@@ -6,7 +6,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Tuple
 from xml.etree import ElementTree as ET
 import pandas as pd
 
-MODE = "incremental"  # "incremental" or "batch"
+MODE = "incremental"  # "incremental" or "full_reload"
 
 _SUMMARY_COLUMNS = [
     "file_path",
@@ -257,8 +257,8 @@ def read_summary_dataframe(input_dir: str) -> pd.DataFrame:
 
 def process_tcx_files(input_dir: str, conn, mode: Optional[str] = None) -> pd.DataFrame:
     processing_mode = MODE if mode is None else mode
-    if processing_mode not in {"batch", "incremental"}:
-        raise ValueError("mode must be either 'batch' or 'incremental'")
+    if processing_mode not in {"full_reload", "incremental"}:
+        raise ValueError("mode must be either 'full_reload' or 'incremental'")
 
     conn.execute(
         """
@@ -268,7 +268,7 @@ def process_tcx_files(input_dir: str, conn, mode: Optional[str] = None) -> pd.Da
         """
     )
 
-    if processing_mode == "batch":
+    if processing_mode == "full_reload":
         conn.execute("DELETE FROM process_tcx_files")
         file_paths = list(_walk_tcx_files(input_dir))
     else:

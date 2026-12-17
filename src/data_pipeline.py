@@ -47,8 +47,8 @@ cursor.execute(
 row = cursor.fetchone()
 last_sync = row[0] if row else None
 
-MODE = "incremental" # "incremental" or "batch"
-NIKE_MODE = "incremental" # "incremental" or "batch"; keep aligned with tcx_to_csv.MODE
+MODE = "incremental" # "incremental" or "full_reload"
+NIKE_MODE = "incremental" # "incremental" or "full_reload"; keep aligned with tcx_to_csv.MODE
 
 if MODE == "incremental":
     after_timestamp = last_sync
@@ -97,13 +97,17 @@ def get_activities(access_token, after_timestamp, conn):
 
         data = response.json()
 
+        print(data)
+        print(f"data container length: {len(data)}")
+        print(f"data container type: {type(data)}")
+
         if not isinstance(data, list):
             print("Strava error payload:", data)
             break
 
         if not data:
             break
-        
+
         print(f"PAGE {page} LENGTH:", len(data))
 
         processed_activity_details = pd.read_sql("""
@@ -380,7 +384,7 @@ def process_strava(activities, processed_activity_details_list, current_prs_df):
     return strava_raw, clean_strava_data, processed_activity_details_df, current_prs_df
 
 def write_strava_data(strava_raw, clean_strava_data, processed_activity_details_df, current_prs_df, conn):
-    if MODE == "batch":
+    if MODE == "full_reload":
         clean_strava_data.to_sql("clean_strava_data", conn, if_exists="replace", index=False)
         strava_raw.to_sql("strava_raw", conn, if_exists="replace", index=False)
         processed_activity_details_df.to_sql("processed_activity_details", conn, if_exists="replace", index=False)
@@ -478,7 +482,7 @@ else:
 
     clean_nike_data = clean_nike_data.drop_duplicates(subset=['file_path'])
 
-    nike_write_mode = "replace" if NIKE_MODE == "batch" else "append"
+    nike_write_mode = "replace" if NIKE_MODE == "full_reload" else "append"
     nike_raw.to_sql('nike_raw', conn, if_exists=nike_write_mode, index=False)
     clean_nike_data.to_sql(
         'clean_nike_data', conn, if_exists=nike_write_mode, index=False
