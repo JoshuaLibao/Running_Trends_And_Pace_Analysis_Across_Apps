@@ -103,6 +103,8 @@ def get_activities(access_token, after_timestamp, conn):
     else:
         conn.execute("DROP TABLE IF EXISTS processed_activities")
 
+        conn.execute("DROP TABLE IF EXISTS processed_activities")
+
         conn.execute("CREATE TABLE processed_activities (id INTEGER PRIMARY KEY)")
         
         processed_activities_df = pd.read_sql("""
