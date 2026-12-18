@@ -103,7 +103,7 @@ def get_activities(access_token, after_timestamp, conn):
     else:
         conn.execute("DROP TABLE IF EXISTS processed_activities")
 
-        conn.execute("DROP TABLE IF EXISTS processed_activities")
+        conn.execute("DROP TABLE IF EXISTS strava_raw")
 
         conn.execute("CREATE TABLE processed_activities (id INTEGER PRIMARY KEY)")
         
@@ -267,18 +267,19 @@ def get_activities(access_token, after_timestamp, conn):
 
             if activity_detail.get("best_efforts"):
                 activity_detail_id = activity_detail["id"]
-
-                if activity_detail_id in processed_activity_detail_ids_df["id"]:
-                    print("This best effort is already logged!")
-                else:
-                    best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
-                    best_efforts_df["activity_id"] = activity_detail_id
-                    all_best_efforts.append(best_efforts_df)
-                    processed_activity_detail_ids_df.loc[
-                        len(processed_activity_detail_ids_df), "id"
-                    ] = activity_detail_id
-                    print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
-                    print("Best effort logged")
+                for act_d in activity_detail:
+                    for act_d_processed in processed_activity_detail_ids_df:
+                        if act_d_processed == act_d:
+                            print("This best effort is already logged!")
+                        else:
+                            best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
+                            best_efforts_df["activity_id"] = activity_detail_id
+                            all_best_efforts.append(best_efforts_df)
+                            processed_activity_detail_ids_df.loc[
+                                len(processed_activity_detail_ids_df), "id"
+                            ] = activity_detail_id
+                            print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
+                            print("Best effort logged")
             else:
                 print("best_efforts is empty")
 
@@ -294,34 +295,33 @@ def get_activities(access_token, after_timestamp, conn):
                 break   # or raise
 
             for act in data:
-                
-                act_time = datetime.fromisoformat(
-                    act['start_date_local'].replace('Z', '+00:00')
-                ).replace(tzinfo=None)
+                act_id = act["id"]
+                for act_id_processed in processed_activities_df["id"]:
+                    if act_id == act_id_processed:
+                        print("This activity is already processed")
+                    else:
+                        act_time = datetime.fromisoformat(
+                            act['start_date_local'].replace('Z', '+00:00')
+                        ).replace(tzinfo=None)
 
-                print("----")
-                print("ACTIVITY:", act_time)
-                print("LAST_SYNC", after_timestamp)
-                print("COMPARE:", act_time > after_timestamp if after_timestamp else "NO FILTER")
+                        print("----")
+                        print("ACTIVITY:", act_time)
+                        print("LAST_SYNC", after_timestamp)
+                        print("COMPARE:", act_time > after_timestamp if after_timestamp else "NO FILTER")
 
-                if act_time > after_timestamp:
-                    filtered_data.append(act)
-
-                activity_id = act["id"]
-
-                if activity_id in processed_activities_df["id"]:
-                    print("This activity is already processed")
-                else:
-                    processed_activities_df.loc[len(processed_activities_df)] = activity_id
-                    activities.extend(filtered_data)
+                        if act_time > after_timestamp:
+                            filtered_data.append(act)                        
+                        processed_activities_df.loc[len(processed_activities_df)] = act_id
+                        activities.extend(filtered_data)
         else:
             for act in data:
-                activity_id = act["id"]
-            if activity_id in processed_activities_df["id"]:
-                print("This activity is already processed")
-            else:
-                processed_activities_df.loc[len(processed_activities_df)] = activity_id
-                activities.extend(data)
+                act_id = act["id"]
+                for act_id_processed in processed_activities_df["id"]:
+                    if act_id == act_id_processed:
+                        print("This activity is already processed")
+                else:
+                    processed_activities_df.loc[len(processed_activities_df)] = activity_id
+                    activities.extend(data)
 
         page += 1
 
