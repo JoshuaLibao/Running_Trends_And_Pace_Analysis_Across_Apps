@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 import time
 
 start_time = time.time()
- 
+
 # Ensure local `src/` modules (like `tcx_to_csv.py`) are importable even when
 # running this script from a different working directory.
 _THIS_DIR = Path(__file__).resolve().parent
@@ -76,13 +76,50 @@ def get_access_token():
 def get_activities(access_token, after_timestamp, conn):
     activities = []
     activity_details_list = []
-    processed_activity_details_list = []
     current_prs_df = pd.DataFrame()
     all_best_efforts = []
     page = 1
     detail_requests = 0
-    max_detail_requests = 180
+    max_detail_requests = 5
     detail_request_cap_logged = False
+
+    if MODE == 'incremental':
+        conn.execute("""CREATE TABLE IF NOT EXISTS processed_activities (id INTEGER PRIMARY KEY)""")
+
+        processed_activities_df = pd.read_sql("""
+            SELECT id
+            FROM processed_activities
+        """, conn)
+
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS processed_activity_detail_ids (id INTEGER PRIMARY KEY)""")
+        
+        processed_activity_detail_ids_df = pd.read_sql("""
+            SELECT id
+            FROM processed_activity_detail_ids
+        """, conn)
+
+        conn.commit()
+    else:
+        conn.execute("DROP TABLE IF EXISTS processed_activities")
+
+        conn.execute("CREATE TABLE processed_activities (id INTEGER PRIMARY KEY)")
+        
+        processed_activities_df = pd.read_sql("""
+            SELECT id
+            FROM processed_activities
+        """, conn)
+
+        conn.execute("DROP TABLE IF EXISTS processed_activity_detail_ids")
+        
+        conn.execute("CREATE TABLE processed_activity_detail_ids (id INTEGER PRIMARY KEY)")
+        
+        processed_activity_detail_ids_df = pd.read_sql("""
+            SELECT id
+            FROM processed_activity_detail_ids
+        """, conn) 
+
+        conn.commit()
 
     print("FILTER:", after_timestamp)
 
@@ -108,12 +145,7 @@ def get_activities(access_token, after_timestamp, conn):
         if not data:
             break
 
-        print(f"PAGE {page} LENGTH:", len(data))
-
-        processed_activity_details = pd.read_sql("""
-            SELECT id, type
-            FROM processed_activity_details
-        """, conn)
+        print(f"PAGE {page} LENGTH:", len(data))           
 
 # expected strava_raw db schema
         strava_raw_schema = {
@@ -178,9 +210,6 @@ def get_activities(access_token, after_timestamp, conn):
             "suffer_score"   
         }
 
-        # turn processed_activity_ids into a set
-        processed_activity_ids = set[Any](processed_activity_details["id"])
-
         # turn raw strava data into a set
         strava_raw_column_names = set()
 
@@ -205,9 +234,6 @@ def get_activities(access_token, after_timestamp, conn):
                     continue
 
             activity_id = act["id"]
-            if MODE == "incremental" and activity_id in processed_activity_ids:
-                print("activity already logged! moving onto next activity")
-                continue
 
             if act["type"] != 'Run':
                 print("this activity is not a run! moving onto next activity")
@@ -231,7 +257,6 @@ def get_activities(access_token, after_timestamp, conn):
             print(f"Processing activity {activity_id}")
 
             activity_detail = activity_response.json()
-            processed_activity_details_list.append(activity_detail)
             detail_requests += 1
             print(
                 f"Strava rate usage: {strava_api.usage_15}/{strava_api.limit_15} "
@@ -239,13 +264,19 @@ def get_activities(access_token, after_timestamp, conn):
             )
 
             if activity_detail.get("best_efforts"):
-                best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
-                best_efforts_df["activity_id"] = activity_detail["id"]
+                activity_detail_id = activity_detail["id"]
 
-                ...
-                
-                all_best_efforts.append(best_efforts_df)
-                print("best efforts logged")
+                if activity_detail_id in processed_activity_detail_ids_df["id"]:
+                    print("This best effort is already logged!")
+                else:
+                    best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
+                    best_efforts_df["activity_id"] = activity_detail_id
+                    all_best_efforts.append(best_efforts_df)
+                    processed_activity_detail_ids_df.loc[
+                        len(processed_activity_detail_ids_df), "id"
+                    ] = activity_detail_id
+                    print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
+                    print("Best effort logged")
             else:
                 print("best_efforts is empty")
 
@@ -274,16 +305,21 @@ def get_activities(access_token, after_timestamp, conn):
                 if act_time > after_timestamp:
                     filtered_data.append(act)
 
-            ...
+                activity_id = act["id"]
 
-            activities.extend(filtered_data)
-
+                if activity_id in processed_activities_df["id"]:
+                    print("This activity is already processed")
+                else:
+                    processed_activities_df.loc[len(processed_activities_df)] = activity_id
+                    activities.extend(filtered_data)
         else:
-
-            ...
-
-            activities.extend(data)
-
+            for act in data:
+                activity_id = act["id"]
+            if activity_id in processed_activities_df["id"]:
+                print("This activity is already processed")
+            else:
+                processed_activities_df.loc[len(processed_activities_df)] = activity_id
+                activities.extend(data)
 
         page += 1
 
@@ -297,19 +333,10 @@ def get_activities(access_token, after_timestamp, conn):
                 .first()
             )
 
-    return activities, activity_details_list, processed_activity_details_list, current_prs_df, missing, unexpected
+    return activities, activity_details_list, current_prs_df, missing, unexpected, processed_activities_df, processed_activity_detail_ids_df
 
-def process_strava(activities, processed_activity_details_list, current_prs_df):
+def process_strava(activities, current_prs_df):
     strava_raw = pd.DataFrame(activities)
-
-    if processed_activity_details_list:
-        processed_activity_details_df = pd.DataFrame(processed_activity_details_list)
-        processed_activity_details_df = processed_activity_details_df[[
-        'id', 'type'
-        ]]
-    else:
-        processed_activity_details_df = pd.DataFrame(columns=['id', 'type'])
-        print("processed_activity_details_list is empty! dataframe cannot be made")
 
     if len(current_prs_df) > 0:
         current_prs_df = current_prs_df[[
@@ -390,14 +417,15 @@ def process_strava(activities, processed_activity_details_list, current_prs_df):
 
     strava_raw = strava_raw.astype(str)
 
-    return strava_raw, clean_strava_data, processed_activity_details_df, current_prs_df
+    return strava_raw, clean_strava_data, current_prs_df
 
-def write_strava_data(strava_raw, clean_strava_data, processed_activity_details_df, current_prs_df, conn):
+def write_strava_data(strava_raw, clean_strava_data, processed_activity_detail_ids_df, current_prs_df, processed_activities_df, conn):
     if MODE == "full_reload":
         clean_strava_data.to_sql("clean_strava_data", conn, if_exists="replace", index=False)
         strava_raw.to_sql("strava_raw", conn, if_exists="replace", index=False)
-        processed_activity_details_df.to_sql("processed_activity_details", conn, if_exists="replace", index=False)
+        processed_activity_detail_ids_df.to_sql("processed_activity_detail_ids", conn, if_exists="replace", index=False)
         current_prs_df.to_sql("current_prs_raw", conn, if_exists="replace",index=False)
+        processed_activities_df.to_sql("processed_activities", conn, if_exists="replace", index=False)
     else:  # incremental
         clean_strava_data.to_sql("clean_strava_data", conn, if_exists="append", index=False)
         strava_raw.to_sql("strava_raw", conn, if_exists="append", index=False)
@@ -409,14 +437,15 @@ def write_strava_data(strava_raw, clean_strava_data, processed_activity_details_
         clean_strava_data.to_csv(
             PROJECT_ROOT / "data" / "processed" / "clean_strava_data.csv",
             index=False,)
-        processed_activity_details_df.to_sql("processed_activity_details", conn, if_exists="append", index=False)
+        processed_activity_detail_ids_df.to_sql("processed_activity_detail_ids", conn, if_exists="append", index=False)
         if not current_prs_df.empty:
             current_prs_df.to_sql("current_prs_raw", conn, if_exists="append", index=False)
+        processed_activities_df.to_sql("processed_activities", conn, if_exists="append", index=False)
 
 t0 = time.time()
 access_token = get_access_token()
 t1 = time.time()
-activities, activity_details_list, processed_activity_details_list, current_prs_list, missing, unexpected = get_activities(access_token, after_timestamp, conn)
+activities, activity_details_list, current_prs_df, missing, unexpected, processed_activities_df, processed_activity_detail_ids_df = get_activities(access_token, after_timestamp, conn)
 
 if missing:
     print(f"=====================\n WARNING: Incoming data from the activity details endpoint is missing expected columns: \n ===================== \n{sorted(missing)}")
@@ -435,9 +464,9 @@ if not activities:
     strava_raw = None
 else:
     t3 = time.time()
-    strava_raw, clean_strava_data, processed_activity_details_df, current_prs_df = process_strava(activities, processed_activity_details_list, current_prs_list)
+    strava_raw, clean_strava_data, current_prs_df = process_strava(activities, current_prs_df)
     print(f"Strava processing: {time.time() - t3} seconds")
-    write_strava_data(strava_raw, clean_strava_data, processed_activity_details_df, current_prs_df, conn)
+    write_strava_data(strava_raw, clean_strava_data, processed_activity_detail_ids_df, current_prs_df, processed_activities_df, conn)
 
 input_dir = str(PROJECT_ROOT / "data" / "raw" / "tcx")
 
