@@ -39,21 +39,20 @@ db_path = str(PROJECT_ROOT / "data" / "runs_summary.db")
 conn = sqlite3.connect(db_path)
 
 cursor = conn.cursor()
- 
-cursor.execute(
-    "SELECT MAX(timestamp) FROM clean_strava_data"
-)
-
-row = cursor.fetchone()
-last_sync = row[0] if row else None
 
 MODE = "incremental" # "incremental" or "full_reload"
 NIKE_MODE = "incremental" # "incremental" or "full_reload"; keep aligned with tcx_to_csv.MODE
 
 if MODE == "incremental":
+    cursor.execute(
+    "SELECT MAX(timestamp) FROM clean_strava_data"
+    )
+    row = cursor.fetchone()
+    last_sync = row[0] if row else None
     after_timestamp = last_sync
     after_timestamp = pd.to_datetime(after_timestamp)
 else:
+    last_sync = None
     after_timestamp = None
 
 if last_sync:
@@ -105,6 +104,8 @@ def get_activities(access_token, after_timestamp, conn):
 
         conn.execute("DROP TABLE IF EXISTS strava_raw")
 
+        conn.execute("DROP TABLE IF EXISTS clean_strava_data")
+
         conn.execute("CREATE TABLE processed_activities (id INTEGER PRIMARY KEY)")
         
         processed_activities_df = pd.read_sql("""
@@ -136,7 +137,6 @@ def get_activities(access_token, after_timestamp, conn):
 
         data = response.json()
 
-        print(data)
         print(f"data container length: {len(data)}")
         print(f"data container type: {type(data)}")
 
@@ -266,22 +266,23 @@ def get_activities(access_token, after_timestamp, conn):
             )
 
             if activity_detail.get("best_efforts"):
-                activity_detail_id = activity_detail["id"]
-                for act_d in activity_detail:
-                    for act_d_processed in processed_activity_detail_ids_df:
-                        if act_d_processed == act_d:
-                            print("This best effort is already logged!")
-                        else:
-                            best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
-                            best_efforts_df["activity_id"] = activity_detail_id
-                            all_best_efforts.append(best_efforts_df)
-                            processed_activity_detail_ids_df.loc[
-                                len(processed_activity_detail_ids_df), "id"
-                            ] = activity_detail_id
-                            print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
-                            print("Best effort logged")
+                processed_activity_detail_ids_df_set = set(processed_activity_detail_ids_df)
+                act_d = activity_detail["id"]
+                if act_d in processed_activity_detail_ids_df_set:
+                    act_d = activity_detail["id"]
+                    print("This best effort is already logged!")
+                else:
+                    best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
+                    best_efforts_df["activity_id"] = act_d
+                    all_best_efforts.append(best_efforts_df)
+                    processed_activity_detail_ids_df.loc[
+                        len(processed_activity_detail_ids_df), "id"
+                    ] = act_d
+                    print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
+                    print("Best effort logged")
             else:
-                print("best_efforts is empty")
+                print("best_efforts is empty")                    
+        
 
         print(f"activity_detail data type: {type(activity_details_list)}")
         print(f"tuple length: {len(activity_details_list)}")
@@ -294,36 +295,88 @@ def get_activities(access_token, after_timestamp, conn):
                 print("Strava error payload:", data)
                 break   # or raise
 
+            processed_activities_set = set(processed_activities_df["id"])
             for act in data:
                 act_id = act["id"]
-                for act_id_processed in processed_activities_df["id"]:
-                    if act_id == act_id_processed:
-                        print("This activity is already processed")
-                    else:
-                        act_time = datetime.fromisoformat(
-                            act['start_date_local'].replace('Z', '+00:00')
-                        ).replace(tzinfo=None)
-
-                        print("----")
-                        print("ACTIVITY:", act_time)
-                        print("LAST_SYNC", after_timestamp)
-                        print("COMPARE:", act_time > after_timestamp if after_timestamp else "NO FILTER")
-
-                        if act_time > after_timestamp:
-                            filtered_data.append(act)                        
-                        processed_activities_df.loc[len(processed_activities_df)] = act_id
-                        activities.extend(filtered_data)
-        else:
-            for act in data:
-                act_id = act["id"]
-                for act_id_processed in processed_activities_df["id"]:
-                    if act_id == act_id_processed:
-                        print("This activity is already processed")
+                if act_id in processed_activities_set:
+                    print("This activity is already processed")
                 else:
-                    processed_activities_df.loc[len(processed_activities_df)] = activity_id
-                    activities.extend(data)
+                    act_time = datetime.fromisoformat(
+                        act['start_date_local'].replace('Z', '+00:00')
+                    ).replace(tzinfo=None)
 
-        page += 1
+                    print("----")
+                    print("ACTIVITY:", act_time)
+                    print("LAST_SYNC", after_timestamp)
+                    print("COMPARE:", act_time > after_timestamp if after_timestamp else "NO FILTER")
+
+                    if act_time > after_timestamp:
+                        filtered_data.append(act)                        
+                    processed_activities_df.loc[len(processed_activities_df)] = act_id
+            activities.extend(filtered_data)
+            page += 1
+
+        else:
+            processed_activities_set = set(processed_activities_df["id"])
+            for act in data:
+                act_id = act["id"]
+                if act_id in processed_activities_set:
+                    print("This activity is already processed")
+                else:
+                    processed_activities_df.loc[len(processed_activities_df)] = act_id
+            activities.extend(data)
+            page += 1
+
+
+    if MODE == "incremental":
+        processed_activity_detail_ids_df_set = set(processed_activity_detail_ids_df["id"])
+        for activity_id in processed_activities_df["id"]:
+            print(activity_id)
+            if detail_requests >= max_detail_requests:
+                if not detail_request_cap_logged:
+                    print(
+                        f"Test detail-request cap reached ({max_detail_requests}); "
+                        "continuing to collect activity pages without fetching more details."
+                    )
+                    detail_request_cap_logged = True
+                continue
+            if activity_id in processed_activity_detail_ids_df_set:
+                print("This best effort is already logged!")
+            else:
+                activity_response = strava_api.get(
+                    f"https://www.strava.com/api/v3/activities/{activity_id}",
+                    headers={"Authorization": f"Bearer {access_token}"}
+                )
+
+                print(f"ACTIVITY_RESPONSE STATUS CODE: {activity_response.status_code}")
+                print(f"Processing activity {activity_id}")
+
+                activity_detail = activity_response.json()
+                detail_requests += 1
+                print(
+                    f"Strava rate usage: {strava_api.usage_15}/{strava_api.limit_15} "
+                    f"(15 min), {strava_api.usage_day}/{strava_api.limit_day} (daily)"
+                )
+
+                if activity_detail.get("best_efforts"):
+                    activity_id = activity_detail["id"]
+
+                    best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
+                    best_efforts_df["activity_id"] = activity_id
+                    all_best_efforts.append(best_efforts_df)
+                    processed_activity_detail_ids_df.loc[
+                        len(processed_activity_detail_ids_df), "id"
+                    ] = activity_id
+                    processed_activity_detail_ids_df_set.add(activity_id)
+                    print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
+                    print("Best effort logged")
+                else:
+                    print("best_efforts is empty")   
+                    processed_activity_detail_ids_df.loc[
+                        len(processed_activity_detail_ids_df), "id"
+                    ] = activity_id
+                    processed_activity_detail_ids_df_set.add(activity_id)
+                    print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
 
     if all_best_efforts:
         all_best_efforts = pd.concat(all_best_efforts, ignore_index=True)
@@ -334,7 +387,6 @@ def get_activities(access_token, after_timestamp, conn):
                 .groupby("distance", as_index=False)
                 .first()
             )
-
     return activities, activity_details_list, current_prs_df, missing, unexpected, processed_activities_df, processed_activity_detail_ids_df
 
 def process_strava(activities, current_prs_df):
@@ -383,7 +435,7 @@ def process_strava(activities, current_prs_df):
         'distance':'distance_miles',
         'average_heartrate':'avg_hr_bpm',
         'max_heartrate':'max_hr_bpm',
-        'sport_type':'activity_type'
+        'sport_type':'activity_type',
         })
     clean_strava_data['activity_type'] = clean_strava_data['activity_type'].replace('Run','Running')
     clean_strava_data['source'] = 'Strava'
@@ -421,13 +473,10 @@ def process_strava(activities, current_prs_df):
 
     return strava_raw, clean_strava_data, current_prs_df
 
-def write_strava_data(strava_raw, clean_strava_data, processed_activity_detail_ids_df, current_prs_df, processed_activities_df, conn):
+def write_strava_data(strava_raw, clean_strava_data, conn):
     if MODE == "full_reload":
         clean_strava_data.to_sql("clean_strava_data", conn, if_exists="replace", index=False)
         strava_raw.to_sql("strava_raw", conn, if_exists="replace", index=False)
-        processed_activity_detail_ids_df.to_sql("processed_activity_detail_ids", conn, if_exists="replace", index=False)
-        current_prs_df.to_sql("current_prs_raw", conn, if_exists="replace",index=False)
-        processed_activities_df.to_sql("processed_activities", conn, if_exists="replace", index=False)
     else:  # incremental
         clean_strava_data.to_sql("clean_strava_data", conn, if_exists="append", index=False)
         strava_raw.to_sql("strava_raw", conn, if_exists="append", index=False)
@@ -439,6 +488,26 @@ def write_strava_data(strava_raw, clean_strava_data, processed_activity_detail_i
         clean_strava_data.to_csv(
             PROJECT_ROOT / "data" / "processed" / "clean_strava_data.csv",
             index=False,)
+
+def write_strava_personal_records(processed_activity_detail_ids_df, current_prs_df, processed_activities_df, conn):
+    if len(current_prs_df) > 0:
+        current_prs_df = current_prs_df[[
+        'id', 'name', 'elapsed_time', 'distance' 
+        ]]
+        current_prs_df["elapsed_time_minutes"] = current_prs_df["elapsed_time"] / 60
+        current_prs_df["distance_miles"] = current_prs_df["distance"] / 1609.34
+        current_prs_df["pace"] = current_prs_df["elapsed_time_minutes"] / current_prs_df["distance_miles"]
+    else:
+        print("current_prs_df is empty!")
+        current_prs_df = pd.DataFrame(columns=[
+            'id', 'name', 'elapsed_time', 'distance',
+            'elapsed_time_minutes', 'distance_miles', 'pace'
+        ])
+    if MODE == "full_reload":
+        processed_activity_detail_ids_df.to_sql("processed_activity_detail_ids", conn, if_exists="replace", index=False)
+        current_prs_df.to_sql("current_prs_raw", conn, if_exists="replace",index=False)
+        processed_activities_df.to_sql("processed_activities", conn, if_exists="replace", index=False)
+    else:
         processed_activity_detail_ids_df.to_sql("processed_activity_detail_ids", conn, if_exists="append", index=False)
         if not current_prs_df.empty:
             current_prs_df.to_sql("current_prs_raw", conn, if_exists="append", index=False)
@@ -460,15 +529,23 @@ now = pd.Timestamp.now()
 print("TOTAL ACTIVITIES:", len(activities))
 
 # check if there are any activities to process
-if not activities:
+processed_activity_ids = set(processed_activities_df["id"])
+processed_detail_ids = set(processed_activity_detail_ids_df["id"])
+
+all_details_processed = processed_activity_ids.issubset(processed_detail_ids)
+if not activities and all_details_processed:
     print("No new Strava activities. Skipping Strava processing.")
     clean_strava_data = None  # empty placeholder
     strava_raw = None
 else:
     t3 = time.time()
-    strava_raw, clean_strava_data, current_prs_df = process_strava(activities, current_prs_df)
-    print(f"Strava processing: {time.time() - t3} seconds")
-    write_strava_data(strava_raw, clean_strava_data, processed_activity_detail_ids_df, current_prs_df, processed_activities_df, conn)
+    if activities == []:
+        print("no activities to process")
+        write_strava_personal_records(processed_activity_detail_ids_df, current_prs_df, processed_activities_df, conn)
+    else:
+        strava_raw, clean_strava_data, current_prs_df = process_strava(activities, current_prs_df)
+        print(f"Strava processing: {time.time() - t3} seconds")
+        write_strava_data(strava_raw, clean_strava_data, conn)
 
 input_dir = str(PROJECT_ROOT / "data" / "raw" / "tcx")
 
