@@ -40,7 +40,7 @@ conn = sqlite3.connect(db_path)
 
 cursor = conn.cursor()
 
-MODE = "incremental" # "incremental" or "full_reload"
+MODE = "full_reload" # "incremental" or "full_reload"
 NIKE_MODE = "incremental" # "incremental" or "full_reload"; keep aligned with tcx_to_csv.MODE
 
 if MODE == "incremental":
@@ -267,6 +267,9 @@ def get_activities(access_token, after_timestamp, conn):
 
             if activity_detail.get("best_efforts"):
                 processed_activity_detail_ids_df_set = set(processed_activity_detail_ids_df)
+                existing_detail_ids = set(
+                    pd.read_sql("SELECT id FROM processed_activity_detail_ids", conn)["id"]
+                )
                 act_d = activity_detail["id"]
                 if act_d in processed_activity_detail_ids_df_set:
                     act_d = activity_detail["id"]
@@ -275,9 +278,12 @@ def get_activities(access_token, after_timestamp, conn):
                     best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
                     best_efforts_df["activity_id"] = act_d
                     all_best_efforts.append(best_efforts_df)
-                    processed_activity_detail_ids_df.loc[
-                        len(processed_activity_detail_ids_df), "id"
-                    ] = act_d
+                    new_detail_ids = processed_activity_detail_ids_df[
+                        ~processed_activity_detail_ids_df["id"].isin(existing_detail_ids)
+                    ]
+                    new_detail_ids.to_sql(
+                        "processed_activity_detail_ids", conn, if_exists="append", index=False
+                    )
                     print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
                     print("Best effort logged")
             else:
@@ -296,6 +302,9 @@ def get_activities(access_token, after_timestamp, conn):
                 break   # or raise
 
             processed_activities_set = set(processed_activities_df["id"])
+            existing_activity_ids = set(
+                pd.read_sql("SELECT id FROM processed_activities", conn)["id"]
+            )
             for act in data:
                 act_id = act["id"]
                 if act_id in processed_activities_set:
@@ -312,24 +321,45 @@ def get_activities(access_token, after_timestamp, conn):
 
                     if act_time > after_timestamp:
                         filtered_data.append(act)                        
-                    processed_activities_df.loc[len(processed_activities_df)] = act_id
+                    new_activity_ids = processed_activities_df[
+                        ~processed_activities_df["id"].isin(existing_activity_ids)
+                    ]
+                    new_activity_ids.to_sql(
+                        "processed_activities", conn, if_exists="append", index=False
+                    )
             activities.extend(filtered_data)
             page += 1
 
         else:
             processed_activities_set = set(processed_activities_df["id"])
+            existing_activity_ids = set(
+                pd.read_sql("SELECT id FROM processed_activities", conn)["id"]
+            )
             for act in data:
                 act_id = act["id"]
                 if act_id in processed_activities_set:
+                    print(act_id)
                     print("This activity is already processed")
                 else:
-                    processed_activities_df.loc[len(processed_activities_df)] = act_id
+                    new_activity_ids = processed_activities_df[
+                        ~processed_activities_df["id"].isin(existing_activity_ids)
+                    ]
+                    new_activity_ids.to_sql(
+                        "processed_activities", conn, if_exists="append", index=False
+                    )
             activities.extend(data)
             page += 1
 
-
+# activity details resumable processing
     if MODE == "incremental":
         processed_activity_detail_ids_df_set = set(processed_activity_detail_ids_df["id"])
+        existing_detail_ids = set(
+            pd.read_sql("SELECT id FROM processed_activity_detail_ids", conn)["id"]
+        )
+        new_detail_ids = processed_activity_detail_ids_df[
+            ~processed_activity_detail_ids_df["id"].isin(existing_detail_ids)
+        ]
+
         for activity_id in processed_activities_df["id"]:
             print(activity_id)
             if detail_requests >= max_detail_requests:
@@ -364,18 +394,22 @@ def get_activities(access_token, after_timestamp, conn):
                     best_efforts_df = pd.DataFrame(activity_detail["best_efforts"])
                     best_efforts_df["activity_id"] = activity_id
                     all_best_efforts.append(best_efforts_df)
-                    processed_activity_detail_ids_df.loc[
-                        len(processed_activity_detail_ids_df), "id"
-                    ] = activity_id
-                    processed_activity_detail_ids_df_set.add(activity_id)
+                    new_detail_ids = processed_activity_detail_ids_df[
+                        ~processed_activity_detail_ids_df["id"].isin(existing_detail_ids)
+                    ]
+                    new_detail_ids.to_sql(
+                        "processed_activity_detail_ids", conn, if_exists="append", index=False
+                    )
                     print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
                     print("Best effort logged")
                 else:
                     print("best_efforts is empty")   
-                    processed_activity_detail_ids_df.loc[
-                        len(processed_activity_detail_ids_df), "id"
-                    ] = activity_id
-                    processed_activity_detail_ids_df_set.add(activity_id)
+                    new_detail_ids = processed_activity_detail_ids_df[
+                        ~processed_activity_detail_ids_df["id"].isin(existing_detail_ids)
+                    ]
+                    new_detail_ids.to_sql(
+                        "processed_activity_detail_ids", conn, if_exists="append", index=False
+                    )
                     print(f"processed_activity_details_amt: {len(processed_activity_detail_ids_df)}")
 
     if all_best_efforts:
@@ -508,10 +542,8 @@ def write_strava_personal_records(processed_activity_detail_ids_df, current_prs_
         current_prs_df.to_sql("current_prs_raw", conn, if_exists="replace",index=False)
         processed_activities_df.to_sql("processed_activities", conn, if_exists="replace", index=False)
     else:
-        processed_activity_detail_ids_df.to_sql("processed_activity_detail_ids", conn, if_exists="append", index=False)
         if not current_prs_df.empty:
             current_prs_df.to_sql("current_prs_raw", conn, if_exists="append", index=False)
-        processed_activities_df.to_sql("processed_activities", conn, if_exists="append", index=False)
 
 t0 = time.time()
 access_token = get_access_token()
@@ -546,6 +578,12 @@ else:
         strava_raw, clean_strava_data, current_prs_df = process_strava(activities, current_prs_df)
         print(f"Strava processing: {time.time() - t3} seconds")
         write_strava_data(strava_raw, clean_strava_data, conn)
+        write_strava_personal_records(
+            processed_activity_detail_ids_df,
+            current_prs_df,
+            processed_activities_df,
+            conn
+        )
 
 input_dir = str(PROJECT_ROOT / "data" / "raw" / "tcx")
 
